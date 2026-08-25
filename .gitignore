@@ -1,4 +1,6 @@
-.claude/
+# Ignore Claude Code session/local state, but keep shared subagent definitions
+.claude/*
+!.claude/agents/
 __pycache__/
 *.pyc
 .env

@@ -1,0 +1,78 @@
+# .github/workflows/refinement-loop.yml
+# Unattended post-gameweek analysis: compare stored FPL data against realised
+# outcomes, validate any proposed metric/model change statistically, and open a
+# PR if (and only if) the evidence supports it. Never merges, never touches main.
+
+name: Post-Gameweek Refinement Loop
+
+on:
+  schedule:
+    # Runs a few hours after a typical gameweek concludes. FPL fixtures move
+    # week to week, so treat this as a heartbeat, not a precise post-deadline
+    # trigger — the job itself checks whether new realised GW data exists and
+    # stops early if there is nothing new to analyse.
+    - cron: '0 8 * * MON'
+  workflow_dispatch: {}  # manual trigger for testing while you build trust
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refine-model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # These env vars give the run read access to realised outcomes.
+          claude_env: |
+            SUPABASE_URL=${{ secrets.SUPABASE_URL }}
+            SUPABASE_KEY=${{ secrets.SUPABASE_KEY }}
+          prompt: |
+            You are running unattended in CI for the wirtzemon FPL analytics
+            app (Streamlit + Supabase). Use the `modeling` subagent's rules for
+            any statistical work.
+
+            Stack facts you must respect:
+            - Realised per-player, per-gameweek outcomes live in the Supabase
+              table `players_gw_history` (upsert key season,gameweek,element).
+              Connect with the read-only anon key from SUPABASE_URL /
+              SUPABASE_KEY (already in the environment). Do NOT use a service
+              key and do NOT write to Supabase.
+            - The current backtest logic lives in `pages/2_Backtest.py`: it lags
+              a ranking metric by one GW and checks whether the top quartile
+              out-scores the bottom quartile in the next GW, plus a no-lookahead
+              strategy simulator vs an average-manager benchmark.
+            - Feature derivation must never use future data (no lookahead) and
+              must be deterministic — no np.random in anything that feeds a
+              metric or a prediction.
+
+            Task:
+            1. Identify the most recent completed gameweek present in
+               `players_gw_history`. If no new GW has been added since the last
+               run, do nothing further — say so in the workflow log and stop.
+            2. For each horizon (1/2/3/5/10 GW), compute how the app's ranking
+               metric(s) actually performed against realised points: MAE / RMSE
+               where a point estimate exists, and top-vs-bottom quartile
+               separation for ranking metrics. Compute the variance per horizon.
+            3. Run the statistical significance checks (p-values, confidence
+               intervals, sample size) before claiming any effect is real.
+
+            If — and only if — the analysis supports a concrete, evidence-backed
+            change (a ranking-metric weight adjustment, a confidence-range
+            recalibration, a feature fix), create a new branch, apply the
+            change, and open a pull request whose description states the
+            statistical evidence: MAE/RMSE before and after, p-values, and
+            sample size.
+
+            Hard constraints (the Action has no memory of prior context, so
+            these are restated here deliberately):
+            - Do NOT merge the PR.
+            - Do NOT push to `main` or modify production logic directly on it —
+              all changes go on a new branch via a PR.
+            - Do NOT write to the Supabase database.
+            - If the variance is not statistically distinguishable from noise,
+              do NOT propose a change. Say so in the workflow log and stop.
